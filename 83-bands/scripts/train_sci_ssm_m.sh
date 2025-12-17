@@ -1,0 +1,1 @@
+python train.py --template sci_ssm_m --outf ./exp/sci_ssm_m/ --method sci_ssm_m --gpu_id 5
