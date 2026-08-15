@@ -75,7 +75,7 @@ class GatedFeedForward(nn.Module):
     
 
 ##########################################################################
-## Group-wise Hybrid Spatial Block
+## Squeeze Spatial Scanning Block
 class GHSB(nn.Module):
     def __init__(self, dim, d_state=16, d_conv=3, expand=2, bias=False):
         super(GHSB, self).__init__()
@@ -94,7 +94,6 @@ class GHSB(nn.Module):
                 )
             )
         self.out_conv = nn.Conv2d(dim, dim, kernel_size=1, stride=1, bias=bias)
-        self.skip_scanle = nn.Parameter(torch.ones(1))
 
     def forward(self, x):
         scan_list = [CrossScan_1, CrossScan_2, CrossScan_3, CrossScan_4]
@@ -128,7 +127,7 @@ class GHSB(nn.Module):
         return output
     
 ##########################################################################
-## Bi-directional Patch Spectral Block
+## Squeeze Spectral Scanning Block
 class BPSB(nn.Module):
     def __init__(self, dim, patch_size=[4, 4], d_state=32, d_conv=4, expand=2, bias=False, bimamba=True):
         super(BPSB, self).__init__()
@@ -138,7 +137,6 @@ class BPSB(nn.Module):
         self.spectral_mamba = Mamba(d_model=patch_size[0]*patch_size[1], d_state=d_state, d_conv=d_conv, expand=expand, bimamba=bimamba)
 
         self.out_conv = nn.Conv2d(dim, dim, kernel_size=1, stride=1, bias=bias)
-        self.skip_scanle = nn.Parameter(torch.ones(1))
 
     def forward(self, x):
         '''
@@ -161,10 +159,10 @@ class BPSB(nn.Module):
 
 
 ##########################################################################
-## Spatial-Spectral Aggregation Block
-class SSAB(nn.Module):
+## SSSB Block
+class SSSB(nn.Module):
     def __init__(self, dim, num_blocks=2, patch_size=[4, 4]):
-        super(SSAB, self).__init__()
+        super(SSSB, self).__init__()
         self.blocks = nn.ModuleList([])
         for _ in range(num_blocks):
             self.blocks.append(nn.ModuleList([
@@ -179,7 +177,6 @@ class SSAB(nn.Module):
         return: [b, c, h, w]
         '''
         for (ghsb, bpsb, ff) in self.blocks:
-        # for (ssb1, ssb2) in self.blocks:
             x = ghsb(x) + x
             x = bpsb(x) + x
             x = ff(x) + x
@@ -188,6 +185,7 @@ class SSAB(nn.Module):
     
 
 ##########################################################################
+## MSM Modle
 class SCI_SSM(nn.Module):
     def __init__(self, input_dim, hidden_dim, stage=3, num_blocks=[2, 2, 2], patch_size=[8, 8]):
         super(SCI_SSM, self).__init__()
@@ -206,12 +204,12 @@ class SCI_SSM(nn.Module):
         dim_stage = hidden_dim
         for i in range(stage):
             self.encoder_layers.append(nn.ModuleList([
-                SSAB(dim=dim_stage, num_blocks=num_blocks[i], patch_size=patch_size),
+                SSSB(dim=dim_stage, num_blocks=num_blocks[i], patch_size=patch_size),
                 nn.Conv2d(dim_stage, dim_stage * 2, 4, 2, 1, bias=False)
             ]))
             dim_stage *= 2
         # Bottleneck
-        self.bottleneck = SSAB(dim=dim_stage, num_blocks=num_blocks[-1], patch_size=patch_size)
+        self.bottleneck = SSSB(dim=dim_stage, num_blocks=num_blocks[-1], patch_size=patch_size)
 
         # Decoder
         self.decoder_layers = nn.ModuleList([])
@@ -219,7 +217,7 @@ class SCI_SSM(nn.Module):
             self.decoder_layers.append(nn.ModuleList([
                  nn.ConvTranspose2d(dim_stage, dim_stage // 2, stride=2, kernel_size=2, padding=0, output_padding=0),
                  nn.Conv2d(dim_stage, dim_stage // 2, 1, 1, bias=False),
-                 SSAB(dim=dim_stage // 2, num_blocks=num_blocks[stage - 1 - i], patch_size=patch_size)
+                 SSSB(dim=dim_stage // 2, num_blocks=num_blocks[stage - 1 - i], patch_size=patch_size)
             ]))
             dim_stage //= 2
 
@@ -247,7 +245,6 @@ class SCI_SSM(nn.Module):
         if mask == None:
             mask = torch.zeros((1, 28, 256, 256)).cuda()
 
-
         x = self.initial_input(torch.cat([x, mask], dim=1))
 
         # Embedding
@@ -255,8 +252,8 @@ class SCI_SSM(nn.Module):
 
         # Encoder
         fea_encoder = []
-        for(SSAB, FeaDownSample) in self.encoder_layers:
-            fea = SSAB(fea)
+        for(SSSB, FeaDownSample) in self.encoder_layers:
+            fea = SSSB(fea)
             fea_encoder.append(fea)
             fea = FeaDownSample(fea)
 
@@ -264,10 +261,10 @@ class SCI_SSM(nn.Module):
         fea = self.bottleneck(fea)
 
         # Decoder
-        for i, (FeaUpSample, Fution, SSAB) in enumerate(self.decoder_layers):
+        for i, (FeaUpSample, Fution, SSSB) in enumerate(self.decoder_layers):
             fea = FeaUpSample(fea)
             fea = Fution(torch.cat([fea, fea_encoder[self.stage-1-i]], dim=1))
-            fea = SSAB(fea)
+            fea = SSSB(fea)
 
         # Mapping
         out = self.mapping(fea) + x
